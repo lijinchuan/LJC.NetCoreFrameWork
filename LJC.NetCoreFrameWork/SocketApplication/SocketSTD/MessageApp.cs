@@ -284,7 +284,7 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                 OnDebug(existingHandle + " handle,StartClient...");
                 ProcessTraceUtil.Trace(existingHandle + " handle,StartClient...");
 
-                bool isResetClient = false;
+                bool isResetClient = existingSocket != null || isStartClient;
                 if (existingSocket != null)
                 {
                     //先摘除字段，避免其它线程在关闭/重连过程中拿到已释放的 socket
@@ -308,7 +308,6 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                         ProcessTraceUtil.Trace("Shutdown error...");
                     }
                     existingSocket.Close();
-                    isResetClient = true;
 
                     OnDebug("Close...");
                     ProcessTraceUtil.Trace("Close...");
