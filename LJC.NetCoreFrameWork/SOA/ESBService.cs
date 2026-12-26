@@ -72,6 +72,11 @@ namespace LJC.NetCoreFrameWork.SOA
         {
             for (var i = 0; i < 10; i++)
             {
+                if (!IsConnected)
+                {
+                    OnWarn("连接重置后连接已断开，停止重试注册服务");
+                    break;
+                }
                 try
                 {
                     if (RegisterService())
@@ -329,6 +334,11 @@ namespace LJC.NetCoreFrameWork.SOA
             base.OnLoginSuccess();
             for (var i = 0; i < 10; i++)
             {
+                if (!IsConnected)
+                {
+                    OnWarn("登录成功后连接已断开，停止重试注册服务");
+                    break;
+                }
                 try
                 {
                     if (RegisterService())
@@ -371,6 +381,11 @@ namespace LJC.NetCoreFrameWork.SOA
 
             for (var i = 0; i < 10; i++)
             {
+                if (!IsConnected)
+                {
+                    OnWarn("连接恢复后连接已断开，停止重试注册服务");
+                    break;
+                }
                 try
                 {
                     if (RegisterService())

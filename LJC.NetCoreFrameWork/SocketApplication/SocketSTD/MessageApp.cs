@@ -22,6 +22,14 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
         protected volatile Socket socketClient;
         protected Socket socketServer;
         /// <summary>
+        /// 保护 socketClient 的读取、替换与发送，避免发送撞上关闭/重连
+        /// </summary>
+        private readonly object _socketClientLock = new object();
+        /// <summary>
+        /// 保护 StartClient 的重入判断
+        /// </summary>
+        private readonly object _startClientLock = new object();
+        /// <summary>
         /// 用来收发广播组播
         /// </summary>
         private Socket udpBCSocket;
@@ -216,10 +224,23 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
         {
             try
             {
-                if (socketClient != null && socketClient.Connected)
+                Socket s;
+                lock (_socketClientLock)
                 {
-                    socketClient.Shutdown(SocketShutdown.Both);
-                    socketClient.Close();
+                    s = socketClient;
+                    socketClient = null;
+                }
+                if (s != null)
+                {
+                    try
+                    {
+                        s.Shutdown(SocketShutdown.Both);
+                    }
+                    catch
+                    {
+
+                    }
+                    s.Close();
                 }
                 isStartClient = false;
             }
@@ -231,28 +252,53 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
 
         public async ValueTask<bool> StartClient()
         {
-            if (_isStartingClient)
+            lock (_startClientLock)
             {
-                return false;
+                if (_isStartingClient)
+                {
+                    return false;
+                }
+                _isStartingClient = true;
             }
-            _isStartingClient = true;
 
             ProcessTraceUtil.StartTrace();
             try
             {
-                
-                if (socketClient != null && socketClient.Connected)
+                Socket existingSocket;
+                lock (_socketClientLock)
+                {
+                    existingSocket = socketClient;
+                }
+
+                if (existingSocket != null && existingSocket.Connected)
                     return true;
 
-                OnDebug(socketClient?.Handle + " handle,StartClient...");
-                ProcessTraceUtil.Trace(socketClient?.Handle + " handle,StartClient...");
+                var existingHandle = "0";
+                try
+                {
+                    existingHandle = (existingSocket?.Handle.ToInt64() ?? 0).ToString();
+                }
+                catch
+                {
+                }
+                OnDebug(existingHandle + " handle,StartClient...");
+                ProcessTraceUtil.Trace(existingHandle + " handle,StartClient...");
 
                 bool isResetClient = false;
-                if (socketClient != null)
+                if (existingSocket != null)
                 {
+                    //先摘除字段，避免其它线程在关闭/重连过程中拿到已释放的 socket
+                    lock (_socketClientLock)
+                    {
+                        if (ReferenceEquals(socketClient, existingSocket))
+                        {
+                            socketClient = null;
+                        }
+                    }
+
                     try
                     {
-                        socketClient.Shutdown(SocketShutdown.Both);
+                        existingSocket.Shutdown(SocketShutdown.Both);
                         OnDebug("Shutdown...");
                         ProcessTraceUtil.Trace("Shutdown...");
                     }
@@ -261,7 +307,7 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                         OnDebug("Shutdown error...");
                         ProcessTraceUtil.Trace("Shutdown error...");
                     }
-                    socketClient.Close();
+                    existingSocket.Close();
                     isResetClient = true;
 
                     OnDebug("Close...");
@@ -273,19 +319,19 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                     encryKey = string.Empty;
                 }
 
-                socketClient = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                socketClient.ReceiveBufferSize = 32000;
-                socketClient.SendBufferSize = 32000;
-                socketClient.NoDelay = true;
+                var clientSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                clientSocket.ReceiveBufferSize = 32000;
+                clientSocket.SendBufferSize = 32000;
+                clientSocket.NoDelay = true;
                 OnDebug("new Socket");
                 try
                 {
 
                     var cancelToken = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     if (!string.IsNullOrEmpty(ipString))
-                       await socketClient.ConnectAsync(IPAddress.Parse(ipString), ipPort, cancelToken.Token).ConfigureAwait(false);
+                       await clientSocket.ConnectAsync(IPAddress.Parse(ipString), ipPort, cancelToken.Token).ConfigureAwait(false);
                     else
-                       await socketClient.ConnectAsync(IPAddress.Any, ipPort,cancelToken.Token).ConfigureAwait(false);
+                       await clientSocket.ConnectAsync(IPAddress.Any, ipPort,cancelToken.Token).ConfigureAwait(false);
 
                     if (cancelToken.Token.IsCancellationRequested)
                     {
@@ -306,8 +352,8 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                             PublicKey = rsaPubKey
                         });
                         _startSign.Reset();
-                        socketClient.SendMessage(msg, string.Empty);
-                        var buffer = ReceivingNext(socketClient);
+                        clientSocket.SendMessage(msg, string.Empty);
+                        var buffer = ReceivingNext(clientSocket);
                         ThreadPool.QueueUserWorkItem(new WaitCallback(ProcessMessage), buffer);
                         _startSign.WaitOne(30 * 1000);
                         if (string.IsNullOrWhiteSpace(encryKey))
@@ -318,6 +364,7 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                 }
                 catch (SocketException e)
                 {
+                    try { clientSocket.Close(); } catch { }
                     OnDebug(string.Format("连接到远程服务器{0}失败，端口:{1}，原因:{2},网络错误号:{3}",
                         ipString, ipPort, e.Message, e.SocketErrorCode));
 
@@ -329,9 +376,16 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                 }
                 catch
                 {
+                    try { clientSocket.Close(); } catch { }
                     OnDebug("throw ...");
                     ProcessTraceUtil.Trace("throw ...");
                     throw;
+                }
+
+                //连接成功后再发布到字段，避免发送线程拿到尚未连接好的 socket
+                lock (_socketClientLock)
+                {
+                    socketClient = clientSocket;
                 }
 
                 if (!isStartClient && listeningThread == null)
@@ -355,7 +409,19 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                 {
                     OnDebug("OnClientReset");
                     ProcessTraceUtil.Trace("OnClientReset");
-                    OnClientReset();
+                    //重连回调里会同步发送注册服务等消息，放到后台执行，避免阻塞 StartClient 导致 _isStartingClient 长时间为 true
+                    var handler = OnClientReset;
+                    Task.Run(() =>
+                    {
+                        try
+                        {
+                            handler();
+                        }
+                        catch (Exception ex)
+                        {
+                            OnError(ex);
+                        }
+                    });
                 }
 
                 return true;
@@ -365,7 +431,7 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                 OnDebug("StartClient error:" + e.ToString());
                 OnError(e);
                 //LogManager.LogHelper.Instance.Error("StartClient error", e);
-                
+
                 ProcessTraceUtil.Trace("StartClient error:" + e.ToString());
 
                 return false;
@@ -439,19 +505,35 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
             }
         }
 
+        /// <summary>
+        /// 读满指定字节数；对端正常关闭时 Receive 返回 0，明确抛出连接已断开
+        /// </summary>
+        private static void ReceiveExact(Socket s, byte[] buffer, int offset, int count)
+        {
+            int readLen = 0;
+            while (readLen < count)
+            {
+                int len = s.Receive(buffer, offset + readLen, count - readLen, SocketFlags.None);
+                if (len == 0)
+                {
+                    throw new SocketApplicationException("连接已被对端关闭");
+                }
+                readLen += len;
+            }
+        }
+
         private static byte[] ReceivingNext(Socket s)
         {
             byte[] buff4 = new byte[4];
-            s.Receive(buff4, 0, 4, SocketFlags.None);
+            ReceiveExact(s, buff4, 0, 4);
 
             int dataLen = BitConverter.ToInt32(buff4, 0);
-            s.Receive(buff4, 0, 4, SocketFlags.None);
+            ReceiveExact(s, buff4, 0, 4);
             var crc32 = BitConverter.ToInt32(buff4, 0);
 
 
             //MemoryStream ms = new MemoryStream();
             int readLen = 0;
-            int timeout = 0;
 
             dataLen -= 4;
             if (dataLen <= 0 || dataLen > MAXBUFFERLEN)
@@ -471,11 +553,7 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
 
                 if (count == 0)
                 {
-                    Thread.Sleep(1);
-                    timeout += 1;
-                    if (timeout > 10000)
-                        break;
-                    continue;
+                    throw new SocketApplicationException("连接已被对端关闭");
                 }
                 readLen += count;
             }
@@ -509,10 +587,25 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
             {
                 try
                 {
+                    var s = socketClient;
+                    if (s == null)
+                    {
+                        //正在重连/尚未连接，等待连接完成；期间负责驱动重试
+                        if (errorResume && !_isStartingClient)
+                        {
+                            StartClient().ConfigureAwait(false);
+                            Thread.Sleep(1000);
+                        }
+                        else
+                        {
+                            Thread.Sleep(idelSleep);
+                        }
+                        continue;
+                    }
                     if (isStartClient || idelMills >= maxIdelMills)
                     {
                         idelMills = 0;
-                        var buffer = ReceivingNext(socketClient);
+                        var buffer = ReceivingNext(s);
                         ThreadPool.QueueUserWorkItem(new WaitCallback(ProcessMessage), buffer);
                     }
                     else if (idelMills < maxIdelMills)
@@ -525,15 +618,33 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                 {
                     if (!_isStartingClient)
                     {
-                        try
+                        var s = socketClient;
+                        lock (_socketClientLock)
                         {
-                            socketClient.Shutdown(SocketShutdown.Both);
+                            if (ReferenceEquals(socketClient, s))
+                            {
+                                socketClient = null;
+                            }
                         }
-                        catch
+                        if (s != null)
                         {
+                            try
+                            {
+                                s.Shutdown(SocketShutdown.Both);
+                            }
+                            catch
+                            {
 
+                            }
+                            try
+                            {
+                                s.Close();
+                            }
+                            catch
+                            {
+
+                            }
                         }
-                        socketClient.Close();
                         OnError(e);
                     }
                     Thread.Sleep(1000);
@@ -549,8 +660,23 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                     Thread.Sleep(1000);
                 }
             }
-            socketClient.Shutdown(SocketShutdown.Both);
-            socketClient.Close();
+            var finalSocket = socketClient;
+            lock (_socketClientLock)
+            {
+                socketClient = null;
+            }
+            if (finalSocket != null)
+            {
+                try
+                {
+                    finalSocket.Shutdown(SocketShutdown.Both);
+                }
+                catch
+                {
+
+                }
+                finalSocket.Close();
+            }
         }
 
         private void ProcessMessage(object buffer)
@@ -623,7 +749,15 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
         {
             try
             {
-                return socketClient.SendMessage(message, this.encryKey) > 0;
+                //与关闭/替换 socket 互斥，避免发送到已释放的 Socket 上
+                lock (_socketClientLock)
+                {
+                    if (socketClient == null)
+                    {
+                        throw new SocketApplicationException("无套接字");
+                    }
+                    return socketClient.SendMessage(message, this.encryKey) > 0;
+                }
             }
             catch (Exception e)
             {
@@ -642,7 +776,8 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
             if (stop)
                 return;
 
-            if (socketClient != null && errorResume && !socketClient.Connected)
+            var s = socketClient;
+            if (errorResume && (s == null || !s.Connected))
             {
                 if (IsConnected)
                 {
@@ -650,7 +785,16 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                     OnConnectedStateChanged?.Invoke(false);
                 }
 
-                e.Data.Add("checksocket", socketClient?.Handle + "需要发起重连,_isStartingClient:" + _isStartingClient);
+                var handle = "0";
+                try
+                {
+                    handle = (s?.Handle.ToInt64() ?? 0).ToString();
+                }
+                catch
+                {
+                }
+
+                e.Data.Add("checksocket", handle + "需要发起重连,_isStartingClient:" + _isStartingClient);
                 if (!_isStartingClient)
                 {
                     StartClient().ConfigureAwait(false);
@@ -659,7 +803,7 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
             else
             {
                 e.Data.Add("errorResume", errorResume);
-                e.Data.Add("socketClient.Connected", socketClient.Connected);
+                e.Data.Add("socketClient.Connected", s != null && s.Connected);
                 e.Data.Add("checksocket", "不需要发起重连");
             }
 
@@ -776,10 +920,23 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                     socketServer.Close();
                 }
 
-                if (socketClient != null)
+                Socket s;
+                lock (_socketClientLock)
                 {
-                    socketClient.Shutdown(SocketShutdown.Both);
-                    socketClient.Close();
+                    s = socketClient;
+                    socketClient = null;
+                }
+                if (s != null)
+                {
+                    try
+                    {
+                        s.Shutdown(SocketShutdown.Both);
+                    }
+                    catch
+                    {
+
+                    }
+                    s.Close();
                 }
 
                 if (udpBCSocket != null)
