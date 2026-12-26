@@ -17,5 +17,7 @@ namespace LJC.NetCoreFrameWork.SOA
 
         public const string ERRORSERVICEMSG = "请求的服务号错误";
         public const string MISSINGFUNCTION = "服务未实现";
+
+        public const string BUS_ERROR_UNREGISTERED = "总线请求目标服务未注册";
     }
 }

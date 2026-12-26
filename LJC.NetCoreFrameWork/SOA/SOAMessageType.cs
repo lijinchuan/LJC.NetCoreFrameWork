@@ -17,6 +17,19 @@ namespace LJC.NetCoreFrameWork.SOA
         SOANoticeRequest,
         SOANoticeResponse,
         SOANoticeClientMessage,
-        QueryServiceNo
+        QueryServiceNo,
+        SOATransferWebRequest,
+        SOATransferWebResponse,
+        SOACheckHealth,
+        QueryClientSessionRequest,
+        QueryClientSessionResponse,
+        AckTrunkRequest,
+        AckTrunkResponse,
+
+        // 总线契约调用
+        DoSOABusRequest,
+        DoSOABusResponse,
+        DoSOABusTransferRequest,
+        DoSOABusTransferResponse,
     }
 }

@@ -138,7 +138,35 @@ namespace LJC.NetCoreFrameWork.SOA
                 }
                 return resp.Result;
             }
+            else if (message.IsMessage((int)SOAMessageType.DoSOABusResponse))
+            {
+                var resp = message.GetMessageBody<SOABusResponse>();
+                if (resp == null)
+                {
+                    throw new Exception("总线响应为空");
+                }
+                if (!resp.IsSuccess)
+                {
+                    throw new Exception(resp.ErrMsg ?? "总线调用失败");
+                }
+                return resp.Result;
+            }
             return base.DoMessage(message);
+        }
+
+        private T SendBusRequest<T>(SOABusRequest busRequest, int timeOut)
+        {
+            var msg = new Message((int)SOAMessageType.DoSOABusRequest);
+            msg.MessageHeader.TransactionID = SocketApplicationComm.GetSeqNum();
+            msg.SetMessageBody(busRequest);
+            return SendMessageAnsy<T>(msg, timeOut);
+        }
+
+        internal static T DoBusRequest<T>(SOABusRequest busRequest, int timeOut = 30000)
+        {
+            var result = _clientmanager.RandClient().SendBusRequest<T>(busRequest, timeOut);
+
+            return result;
         }
 
         public static T DoSOARequest<T>(int serviceId, int functionId, object param)
