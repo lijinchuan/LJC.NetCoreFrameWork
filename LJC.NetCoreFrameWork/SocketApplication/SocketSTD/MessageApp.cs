@@ -578,11 +578,46 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
             return buffer;
         }
 
+        /// <summary>
+        /// 关闭已出错的 socket 快照；仅当字段仍指向它时才摘除，避免误关重连后的新连接
+        /// </summary>
+        private void CloseBrokenSocket(Socket s)
+        {
+            if (s == null)
+            {
+                return;
+            }
+            lock (_socketClientLock)
+            {
+                if (ReferenceEquals(socketClient, s))
+                {
+                    socketClient = null;
+                }
+            }
+            try
+            {
+                s.Shutdown(SocketShutdown.Both);
+            }
+            catch
+            {
+
+            }
+            try
+            {
+                s.Close();
+            }
+            catch
+            {
+
+            }
+        }
+
         private void Receiving()
         {
             var maxIdelMills = 180 * 1000;
             var idelSleep = 100;
             var idelMills = 0;
+            Socket readingSocket = null;
             while (!stop/* && socketClient.Connected*/)
             {
                 try
@@ -602,10 +637,12 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                         }
                         continue;
                     }
+                    readingSocket = s;
                     if (isStartClient || idelMills >= maxIdelMills)
                     {
                         idelMills = 0;
                         var buffer = ReceivingNext(s);
+                        readingSocket = null;
                         ThreadPool.QueueUserWorkItem(new WaitCallback(ProcessMessage), buffer);
                     }
                     else if (idelMills < maxIdelMills)
@@ -618,39 +655,19 @@ namespace LJC.NetCoreFrameWork.SocketApplication.SocketSTD
                 {
                     if (!_isStartingClient)
                     {
-                        var s = socketClient;
-                        lock (_socketClientLock)
-                        {
-                            if (ReferenceEquals(socketClient, s))
-                            {
-                                socketClient = null;
-                            }
-                        }
-                        if (s != null)
-                        {
-                            try
-                            {
-                                s.Shutdown(SocketShutdown.Both);
-                            }
-                            catch
-                            {
-
-                            }
-                            try
-                            {
-                                s.Close();
-                            }
-                            catch
-                            {
-
-                            }
-                        }
+                        CloseBrokenSocket(readingSocket);
+                        readingSocket = null;
                         OnError(e);
                     }
                     Thread.Sleep(1000);
                 }
                 catch (SocketException e)
                 {
+                    if (!_isStartingClient)
+                    {
+                        CloseBrokenSocket(readingSocket);
+                        readingSocket = null;
+                    }
                     OnError(e);
                     Thread.Sleep(1000);
                 }

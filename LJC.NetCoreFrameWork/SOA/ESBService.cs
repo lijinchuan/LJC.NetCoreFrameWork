@@ -112,11 +112,14 @@ namespace LJC.NetCoreFrameWork.SOA
         /// </summary>
         public void StartService()
         {
-            while (!StartClient().Result)
+            while (!stop && !StartClient().Result)
             {
                 Thread.Sleep(1000);
             }
-            Login(null, null);
+            if (!stop)
+            {
+                Login(null, null);
+            }
         }
 
         public int ServiceNo
